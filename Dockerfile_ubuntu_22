@@ -1,0 +1,89 @@
+# Используем официальный образ Ubuntu LTS
+FROM ubuntu:22.04
+
+# Устанавливаем переменные окружения для избежания интерактивных запросов
+ENV DEBIAN_FRONTEND=noninteractive
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1
+
+# Устанавливаем рабочую директорию
+ENV work_dir=/app
+WORKDIR ${work_dir}
+ADD docker ${work_dir}/docker
+
+# Обновляем пакеты и устанавливаем базовое ПО
+RUN apt-get update && apt-get install -y \
+    python3 \
+    python3-pip \
+    python3-venv \
+    software-properties-common \
+    curl \
+    git \
+    supervisor \
+    nginx \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN cp ./docker/supervisord.conf /etc/supervisor/conf.d/supervisord.conf && \
+    cp ./docker/nginx.conf /etc/nginx/sites-enabled/default
+
+# Добавляем репозиторий для GDAL
+RUN add-apt-repository ppa:ubuntugis/ubuntugis-unstable && \
+    apt-get update
+
+# Устанавливаем GDAL и зависимости
+RUN apt-get install -y \
+    gdal-bin \
+    libgdal-dev \
+    python3-gdal \
+    libgeos-dev \
+    libproj-dev \
+    libspatialite-dev \
+    spatialite-bin \
+    nano \
+    && rm -rf /var/lib/apt/lists/*
+
+# Устанавливаем переменные окружения для GDAL
+ENV GDAL_VERSION=3.4.3
+ENV CPLUS_INCLUDE_PATH=/usr/include/gdal
+ENV C_INCLUDE_PATH=/usr/include/gdal
+
+# Обновляем pip и устанавливаем Python зависимости
+RUN python3 -m pip install --upgrade pip setuptools wheel
+
+# Альтернативно, можно установить зависимости напрямую:
+RUN pip install --no-cache-dir \
+    Django==3.2.* \
+    gdal==$(gdal-config --version) \
+    psycopg2-binary \
+    Pillow \
+    numpy \
+\
+    uwsgi \
+    celery \
+    flower \
+    redis \
+    zipp \
+\
+    django-solo \
+    django_filter \
+    dj-database-url \
+    django-celery-beat \
+    django-dynamic-raw-id \
+    djangorestframework \
+    djangorestframework-gis \
+    django-bootstrap4 \
+    django-crispy-forms \
+    django-password-reset
+
+ADD . ${work_dir}
+
+RUN python3 manage.py collectstatic --noinput
+
+EXPOSE 80
+
+RUN mkdir /data
+
+# set default locale for python
+ENV LANG=C.UTF-8
+
+CMD ["/app/docker/docker_start.sh"]
