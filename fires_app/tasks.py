@@ -6,18 +6,38 @@ from fires_app.models import SiteConfiguration
 logger = logging.getLogger('update.main_updater')
 
 
-@shared_task
-def modis_update_task():
-    print('------------ MODIS --------------')
-    try:
-        return ModisDBLoader().update(SiteConfiguration.get_solo().url_modis)
-    except Exception as e:
-        logger.error('%s updater error: %s' % (ModisDBLoader, e))
+def _run_update(loader_cls, url, label):
+    if not url:
+        logger.warning('%s updater skipped: empty URL in SiteConfiguration', label)
+        return 0
 
-@shared_task
-def viirs_update_task():
-    print('------------ VIIRS --------------')
+    logger.info('Start %s update', label)
     try:
-        return ViirsDBLoader().update(SiteConfiguration.get_solo().url_viirs)
-    except Exception as e:
-        logger.error('%s updater error: %s' % (ViirsDBLoader, e))
+        return loader_cls().update(url)
+    except Exception:
+        logger.exception('%s updater error', loader_cls.__name__)
+        raise
+
+
+@shared_task(
+    autoretry_for=(Exception,),
+    retry_backoff=True,
+    retry_kwargs={'max_retries': 3},
+    soft_time_limit=300,
+    time_limit=360,
+)
+def modis_update_task():
+    url = SiteConfiguration.get_solo().url_modis
+    return _run_update(ModisDBLoader, url, 'MODIS')
+
+
+@shared_task(
+    autoretry_for=(Exception,),
+    retry_backoff=True,
+    retry_kwargs={'max_retries': 3},
+    soft_time_limit=300,
+    time_limit=360,
+)
+def viirs_update_task():
+    url = SiteConfiguration.get_solo().url_viirs
+    return _run_update(ViirsDBLoader, url, 'VIIRS')

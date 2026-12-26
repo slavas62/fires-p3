@@ -23,3 +23,9 @@ urlpatterns = [
     path('admin/', admin.site.urls),
     path('favicon.ico', RedirectView.as_view(url=settings.STATIC_URL + 'favicon.ico')),
 ]
+
+# Изменяем заголовки микросервиса
+admin.site.site_header = "Микросервис оперативного мониторинга пожаров (версия 2.3.1)"  # Заголовок админки вверху
+admin.site.index_title = "Добро пожаловать в Микросервис" # Заголовок на главной странице админки
+admin.site.site_title = "Fires"             # Заголовок во вкладке браузера
+

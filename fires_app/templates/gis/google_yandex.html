@@ -40,19 +40,19 @@ ol.proj.addCoordinateTransforms('EPSG:3857', yandexProj, from3857to3395, from339
 var mapSources = {
     'm': new ol.source.XYZ({
         url: 'https://mts.google.com/vt?hl=ru&gl=ru&src=app&lyrs=m&x={x}&y={y}&z={z}',
-        attributions: '© Google Maps'
+        attributions: '© Google Карты'
     }),
     'r': new ol.source.XYZ({
         url: 'https://mts.google.com/vt?hl=ru&gl=ru&src=app&lyrs=t@132,r&x={x}&y={y}&z={z}',
-        attributions: '© Google Maps'
+        attributions: '© Google Рельеф'
     }),
     's': new ol.source.XYZ({
         url: 'https://mts.google.com/vt?hl=ru&gl=ru&src=app&lyrs=s&x={x}&y={y}&z={z}',
-        attributions: '© Google Satellite'
+        attributions: '© Google Спутник'
     }),
     'y': new ol.source.XYZ({
         url: 'https://mts.google.com/vt?hl=ru&gl=ru&src=app&lyrs=y&x={x}&y={y}&z={z}',
-        attributions: '© Google Hybrid'
+        attributions: '© Google Гибрид'
     }),
     'yandex_map': new ol.source.XYZ({
         url: 'https://core-renderer-tiles.maps.yandex.net/tiles?l=map&x={x}&y={y}&z={z}&scale=1&lang=ru_RU',
@@ -70,90 +70,227 @@ var base_layer = new ol.layer.Tile({
     source: mapSources['m']
 });
 
-window.addEventListener('load', function() {
-    setTimeout(function() {
-        var widget = window.geodjango_id_geometry || window.geodjango_geometry;
+function getConfidenceColor() {
+    var confInput = document.getElementById('id_confidence');
+    if (!confInput || confInput.value.trim() === '') {
+        return 'rgba(107, 114, 128, 0.95)';
+    }
 
-        if (widget && widget.map) {
-            widget.map.getView().setZoom(10);
+    var raw = confInput.value.trim().toLowerCase().replace(',', '.');
+    if (raw === 'l' || raw === 'low') return 'rgba(217, 119, 6, 0.95)';
+    if (raw === 'n' || raw === 'nominal') return 'rgba(234, 88, 12, 0.95)';
+    if (raw === 'h' || raw === 'high') return 'rgba(220, 38, 38, 0.95)';
 
-            var customPointStyle = new ol.style.Style({
-                image: new ol.style.Circle({
-                    radius: 9,
-                    fill: new ol.style.Fill({
-                        color: 'rgba(220, 38, 38, 0.95)'
-                    }),
-                    stroke: new ol.style.Stroke({
-                        color: '#ffffff',
-                        width: 2.5
-                    })
-                })
-            });
+    var value = parseFloat(raw);
+    if (isNaN(value)) return 'rgba(107, 114, 128, 0.95)';
+    if (value < 30) return 'rgba(217, 119, 6, 0.95)';
+    if (value < 80) return 'rgba(234, 88, 12, 0.95)';
+    return 'rgba(220, 38, 38, 0.95)';
+}
 
-            var targetLayers = [];
-            if (widget.featureOverlay) {
-                targetLayers.push(widget.featureOverlay);
-            }
-            widget.map.getLayers().forEach(function(layer) {
-                if (layer instanceof ol.layer.Vector) {
-                    targetLayers.push(layer);
-                }
-            });
+function getFireLabelText() {
+    var dateInput = document.getElementById('id_date');
+    var datePart = document.getElementById('id_date_0');
+    var timePart = document.getElementById('id_date_1');
+    var confInput = document.getElementById('id_confidence');
+    var frpInput = document.getElementById('id_frp');
 
-            targetLayers.forEach(function(layer) {
-                layer.setStyle(customPointStyle);
-                var source = layer.getSource();
-                if (source) {
-                    source.getFeatures().forEach(function(feature) {
-                        feature.setStyle(customPointStyle);
-                    });
-                    source.on('addfeature', function(e) {
-                        e.feature.setStyle(customPointStyle);
-                    });
-                }
-            });
+    var dateVal = '';
+    if (dateInput && dateInput.value) {
+        dateVal = dateInput.value.trim();
+    } else if (datePart && datePart.value) {
+        dateVal = (datePart.value + ' ' + (timePart ? timePart.value : '')).trim();
+    }
 
-            var mapContainer = widget.map.getTargetElement();
-            if (mapContainer) {
-                mapContainer.style.position = 'relative';
+    var lines = [];
+    if (dateVal) {
+        lines.push(dateVal);
+    }
 
-                var switcher = document.createElement('div');
-                switcher.style.cssText = 'position:absolute; top:10px; right:10px; z-index:1000; background:#fff; border-radius:4px; box-shadow:0 1px 4px rgba(0,0,0,0.3); display:flex; flex-wrap:wrap; overflow:hidden; font-family:sans-serif; font-size:12px;';
+    var metrics = [];
+    if (confInput && confInput.value !== '') {
+        metrics.push('conf: ' + confInput.value);
+    }
+    if (frpInput && frpInput.value !== '') {
+        metrics.push('FRP: ' + frpInput.value);
+    }
+    if (metrics.length) {
+        lines.push(metrics.join(' | '));
+    }
 
-                var layersList = [
-                    { id: 'm',          label: 'Google' },
-                    { id: 'r',          label: 'Рельеф' },
-                    { id: 's',          label: 'Спутник' },
-                    { id: 'y',          label: 'Гибрид' },
-                    { id: 'yandex_map', label: 'Яндекс' },
-                    { id: 'yandex_sat', label: 'Спутник' }
-                ];
+    return lines.join('\n');
+}
 
-                layersList.forEach(function(item, index) {
-                    var btn = document.createElement('button');
-                    btn.type = 'button';
-                    btn.textContent = item.label;
-                    btn.style.cssText = 'border:none; padding:6px 10px; cursor:pointer; background:' + (item.id === 'm' ? '#e5e7eb' : '#fff') + '; font-weight:' + (item.id === 'm' ? 'bold' : 'normal') + '; color:#111;';
-                    if (index > 0) {
-                        btn.style.borderLeft = '1px solid #d1d5db';
-                    }
+function buildFireStyle() {
+    var label = getFireLabelText();
+    return new ol.style.Style({
+        image: new ol.style.Circle({
+            radius: 9,
+            fill: new ol.style.Fill({
+                color: getConfidenceColor()
+            }),
+            stroke: new ol.style.Stroke({
+                color: '#ffffff',
+                width: 2.5
+            })
+        }),
+        text: label ? new ol.style.Text({
+            text: label,
+            offsetY: -26,
+            textAlign: 'center',
+            font: '600 12px sans-serif',
+            fill: new ol.style.Fill({ color: '#111827' }),
+            backgroundFill: new ol.style.Fill({ color: 'rgba(255, 255, 255, 0.92)' }),
+            backgroundStroke: new ol.style.Stroke({ color: '#d1d5db', width: 1 }),
+            padding: [3, 6, 3, 6]
+        }) : undefined
+    });
+}
 
-                    btn.addEventListener('click', function() {
-                        base_layer.setSource(mapSources[item.id]);
-                        Array.from(switcher.children).forEach(function(child) {
-                            child.style.background = '#fff';
-                            child.style.fontWeight = 'normal';
-                        });
-                        btn.style.background = '#e5e7eb';
-                        btn.style.fontWeight = 'bold';
-                    });
-
-                    switcher.appendChild(btn);
-                });
-
-                mapContainer.appendChild(switcher);
-            }
+function copyTextToClipboard(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+        return navigator.clipboard.writeText(text);
+    }
+    return new Promise(function(resolve, reject) {
+        var area = document.createElement('textarea');
+        area.value = text;
+        area.style.cssText = 'position:fixed; left:-9999px; top:-9999px;';
+        document.body.appendChild(area);
+        area.focus();
+        area.select();
+        try {
+            var ok = document.execCommand('copy');
+            document.body.removeChild(area);
+            ok ? resolve() : reject(new Error('copy failed'));
+        } catch (err) {
+            document.body.removeChild(area);
+            reject(err);
         }
-    }, 300);
+    });
+}
+
+window.addEventListener('load', function() {
+    var widget = window['geodjango_{{ module }}'] || window.geodjango_id_geometry || window.geodjango_geometry;
+    if (!widget || !widget.map) {
+        return;
+    }
+
+    var targetLayers = [];
+    if (widget.featureOverlay) {
+        targetLayers.push(widget.featureOverlay);
+    }
+    widget.map.getLayers().forEach(function(layer) {
+        if (layer instanceof ol.layer.Vector) {
+            targetLayers.push(layer);
+        }
+    });
+
+    function refreshFireStyle() {
+        var style = buildFireStyle();
+        targetLayers.forEach(function(layer) {
+            layer.setStyle(style);
+            var source = layer.getSource();
+            if (source) {
+                source.getFeatures().forEach(function(feature) {
+                    feature.setStyle(style);
+                });
+            }
+        });
+    }
+
+    targetLayers.forEach(function(layer) {
+        var source = layer.getSource();
+        if (source) {
+            source.on('addfeature', function(e) {
+                e.feature.setStyle(buildFireStyle());
+            });
+        }
+    });
+
+    refreshFireStyle();
+
+    ['id_date', 'id_date_0', 'id_date_1', 'id_confidence', 'id_frp'].forEach(function(id) {
+        var el = document.getElementById(id);
+        if (el) {
+            el.addEventListener('input', refreshFireStyle);
+            el.addEventListener('change', refreshFireStyle);
+        }
+    });
+
+    var mapContainer = widget.map.getTargetElement();
+    if (!mapContainer) {
+        return;
+    }
+    mapContainer.style.position = 'relative';
+
+    // 3. Переключатель подложек
+    var switcher = document.createElement('div');
+    switcher.style.cssText = 'position:absolute; top:10px; right:10px; z-index:1000; background:#fff; border-radius:4px; box-shadow:0 1px 4px rgba(0,0,0,0.3); display:flex; flex-wrap:wrap; overflow:hidden; font-family:sans-serif; font-size:12px;';
+
+    var layersList = [
+        { id: 'm',          label: 'Google' },
+        { id: 'r',          label: 'Рельеф' },
+        { id: 's',          label: 'Спутник (G)' },
+        { id: 'y',          label: 'Гибрид' },
+        { id: 'yandex_map', label: 'Яндекс' },
+        { id: 'yandex_sat', label: 'Спутник (Я)' }
+    ];
+
+    layersList.forEach(function(item, index) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = item.label;
+        btn.style.cssText = 'border:none; padding:6px 10px; cursor:pointer; background:' + (item.id === 'm' ? '#e5e7eb' : '#fff') + '; font-weight:' + (item.id === 'm' ? 'bold' : 'normal') + '; color:#111;';
+        if (index > 0) {
+            btn.style.borderLeft = '1px solid #d1d5db';
+        }
+
+        btn.addEventListener('click', function() {
+            base_layer.setSource(mapSources[item.id]);
+            Array.from(switcher.children).forEach(function(child) {
+                child.style.background = '#fff';
+                child.style.fontWeight = 'normal';
+            });
+            btn.style.background = '#e5e7eb';
+            btn.style.fontWeight = 'bold';
+        });
+
+        switcher.appendChild(btn);
+    });
+
+    mapContainer.appendChild(switcher);
+
+    // 4. Координаты под курсором и копирование по клику (WGS84)
+    var coordsBox = document.createElement('div');
+    coordsBox.style.cssText = 'position:absolute; bottom:10px; left:10px; z-index:1000; background:rgba(255,255,255,0.92); color:#111827; padding:4px 8px; border-radius:4px; box-shadow:0 1px 4px rgba(0,0,0,0.25); font-family:monospace; font-size:12px; pointer-events:none;';
+    coordsBox.textContent = 'Наведите на карту (клик — копировать)';
+    mapContainer.appendChild(coordsBox);
+
+    var copyTimer = null;
+
+    widget.map.on('pointermove', function(evt) {
+        if (copyTimer) {
+            return;
+        }
+        var lonLat = ol.proj.toLonLat(evt.coordinate, widget.map.getView().getProjection());
+        coordsBox.textContent = lonLat[1].toFixed(5) + ', ' + lonLat[0].toFixed(5);
+    });
+
+    widget.map.on('singleclick', function(evt) {
+        var lonLat = ol.proj.toLonLat(evt.coordinate, widget.map.getView().getProjection());
+        var formatted = lonLat[1].toFixed(5) + ', ' + lonLat[0].toFixed(5);
+
+        copyTextToClipboard(formatted).then(function() {
+            coordsBox.textContent = 'Скопировано: ' + formatted;
+        }).catch(function() {
+            coordsBox.textContent = formatted;
+        }).finally(function() {
+            clearTimeout(copyTimer);
+            copyTimer = setTimeout(function() {
+                copyTimer = null;
+                coordsBox.textContent = formatted;
+            }, 1500);
+        });
+    });
 });
 {% endblock %}

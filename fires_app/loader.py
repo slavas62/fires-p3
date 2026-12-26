@@ -1,54 +1,92 @@
 # -*- coding: utf-8 -*-
 
-from django.db import transaction
+import logging
+import os
+import tempfile
+import urllib.request
+import zipfile
 from datetime import datetime
 from decimal import Decimal
-from fires_app.models import FireModis, FireViirs, Satellite
+
 from django.contrib.gis.gdal import DataSource, OGRGeometry
 from django.contrib.gis.geos import GEOSGeometry
-import logging
+from django.db import transaction
 
-class DBLoader(object):
-    
+from fires_app.models import FireModis, FireViirs, Satellite
+
+
+class DBLoader:
     LOGGER_NAME = 'update.abstract.dbloader'
-    
+    model = None
+
     def __init__(self):
         self.logger = logging.getLogger(self.LOGGER_NAME)
         self.logger.setLevel(logging.INFO)
-    
-    def fire_from_feature(self, feature):
+        self._satellites = {}
+
+    def get_satellite(self, short_name):
+        name = str(short_name)
+        if name not in self._satellites:
+            self._satellites[name] = Satellite.objects.get(short_satellite_name=name)
+        return self._satellites[name]
+
+    def parse_feature(self, feature, geom):
         raise NotImplementedError
-    
+
+    def upsert_feature(self, feature, filter_geometry=None):
+        geom = feature.geom.geos
+        if filter_geometry and not geom.intersects(filter_geometry):
+            return None, False
+
+        data = self.parse_feature(feature, geom)
+        existing = self.model.objects.filter(
+            geometry=data['geometry'],
+            date=data['date'],
+        ).first()
+
+        if existing is None:
+            return self.model.objects.create(**data), True
+
+        if existing.confidence < data['confidence']:
+            old_conf = existing.confidence
+            for field, value in data.items():
+                setattr(existing, field, value)
+            existing.save()
+            self.logger.info(
+                '%s confidence updated: %s (%s -> %s)',
+                self.model.__name__,
+                existing.id,
+                old_conf,
+                data['confidence'],
+            )
+            return existing, True
+
+        return existing, False
+
     @transaction.atomic
     def update_features(self, features, filter_geometry=None):
         self.logger.info('Update features...')
-        addf = 0
-        
+        updated = 0
+
         for feat in features:
             if feat.geom.geom_type != 'Point':
-                self.logger.warning('Invalid geometry type: %s' % feat.geom.wkt)
+                self.logger.warning('Invalid geometry type: %s', feat.geom.wkt)
                 continue
             try:
-                fire, created = self.fire_from_feature(feat) # Создаем новый объект в БД или обновляем старый.
+                _, changed = self.upsert_feature(feat, filter_geometry=filter_geometry)
+            except (TypeError, ValueError) as e:
+                self.logger.warning('Feature data error: %s', e)
+                continue
             except Exception as e:
-                self.logger.warning('Feature error 34: %s' % str(e))
+                self.logger.warning('Feature error: %s', e)
                 continue
-            except TypeError as e:
-                self.logger.warning('Type error 37: %s' % str(e))
-                continue
-            except ValueError as e:
-                self.logger.warning('Value error 40: %s' % str(e))
-                continue
-            
-            if (filter_geometry and not fire.geometry.intersects(filter_geometry)):
-                continue
-            
-            if created:
-                addf = addf + 1
-                continue
-            
-        self.logger.info('Ok. Updated %s features.' % (addf))
-    
+
+            if changed:
+                updated += 1
+
+        self.logger.info('Ok. Updated %s features.', updated)
+        return updated
+
     def update(self, url, filter_geometry=None):
         if filter_geometry:
             if isinstance(filter_geometry, str):
@@ -57,40 +95,57 @@ class DBLoader(object):
                 filter_geometry = filter_geometry.geos
             else:
                 raise TypeError('invalid filter_geometry type')
-            
-        self.logger.info('Start downloading...')
-        try:
-            ds = []
-            ds = DataSource(''.join(['/vsizip//vsicurl/', url]))
-            self.logger.info('Download done: %s features' % (len(ds[0])))
-            self.update_features(ds[0], filter_geometry)
-            return
-            
-        except Exception as e:
-            self.logger.error('Downloading failed %s. %s' % (url, str(e)))
-            return
-        
-    
+
+        self.logger.info('Start downloading %s ...', url)
+        req = urllib.request.Request(
+            url,
+            headers={
+                'Cache-Control': 'no-cache',
+                'Pragma': 'no-cache',
+                'User-Agent': 'Mozilla/5.0',
+            },
+        )
+
+        with tempfile.TemporaryDirectory(prefix='firms_') as tmpdir:
+            zip_path = os.path.join(tmpdir, 'archive.zip')
+            with urllib.request.urlopen(req, timeout=60) as resp, open(zip_path, 'wb') as out:
+                out.write(resp.read())
+
+            with zipfile.ZipFile(zip_path, 'r') as zf:
+                zf.extractall(tmpdir)
+
+            shp_files = [
+                os.path.join(root, name)
+                for root, _, files in os.walk(tmpdir)
+                for name in files
+                if name.lower().endswith('.shp')
+            ]
+            if not shp_files:
+                raise FileNotFoundError(f'No .shp file found in archive from {url}')
+
+            ds = DataSource(shp_files[0])
+            try:
+                layer = ds[0]
+                self.logger.info('Download done: %s features', len(layer))
+                return self.update_features(layer, filter_geometry)
+            finally:
+                ds = None
+
 
 class ModisDBLoader(DBLoader):
-    
     LOGGER_NAME = 'update.modis.dbloader'
+    model = FireModis
 
-    def __init__(self):
-        self.logger = logging.getLogger(self.LOGGER_NAME)
-        self.logger.setLevel(logging.INFO)
-    
-    def fire_from_feature(self, feature):
-        acq_datetime = ''.join([str(feature['ACQ_DATE']), str(feature['ACQ_TIME'])])
+    def parse_feature(self, feature, geom):
+        acq_time = str(feature['ACQ_TIME']).zfill(4)
+        acq_datetime = f"{feature['ACQ_DATE']}{acq_time}"
         date = datetime.strptime(acq_datetime, '%Y-%m-%d%H%M')
-        cdate = date.strftime('%Y-%m-%d')
-        ctime = date.strftime('%H:%M:%S')
-        
-        data = {
+
+        return {
             'date': date,
-            'cdate': cdate, # datetime.strptime(acq_datetime, '%Y-%m-%d'),
-            'ctime': ctime, # datetime.strptime(acq_datetime, '%H%M'),
-            'satellite': Satellite.objects.get(short_satellite_name=str(feature['SATELLITE'])),
+            'cdate': date.strftime('%Y-%m-%d'),
+            'ctime': date.strftime('%H:%M:%S'),
+            'satellite': self.get_satellite(feature['SATELLITE']),
             'confidence': Decimal(str(feature['CONFIDENCE'])),
             'frp': Decimal(str(feature['FRP'])),
             'brightness21': Decimal(str(feature['BRIGHTNESS'])),
@@ -98,85 +153,45 @@ class ModisDBLoader(DBLoader):
             'scan': Decimal(str(feature['SCAN'])),
             'track': Decimal(str(feature['TRACK'])),
             'version': str(feature['VERSION']),
-            'night': bool(True if feature['DAYNIGHT']=='N' else False),
-            'geometry': feature.geom.geos
+            'night': feature['DAYNIGHT'] == 'N',
+            'geometry': geom,
         }
-        
-        try:
-            isfire = FireModis.objects.get(geometry=data['geometry'], date=data['date']) # Если используется .get(), то .update() для выбранного объекта работать не будет.
-            
-            if isfire.confidence < data['confidence']:
-                fire = FireModis.objects.filter(pk = isfire.id) # Решаем задачу обновления (.update()) в БД через .filter()
-                self.logger.info('Modis Confidence: %s - %s < %s' % (fire[0].id, fire[0].confidence, data['confidence']))
-                fire.update(**data)
-                return fire, True
-    
-            return isfire, False
-            
-        except FireModis.DoesNotExist:
-            return FireModis.objects.get_or_create(**data), True
 
 
 class ViirsDBLoader(DBLoader):
-    
     LOGGER_NAME = 'update.viirs.dbloader'
-    
-    def __init__(self):
-        self.logger = logging.getLogger(self.LOGGER_NAME)
-        self.logger.setLevel(logging.INFO)
-        
-    def get_confidence(self, confidence):
-        if confidence == 'low':
-            return 0
-        if confidence == 'nominal':
-            return 50
-        if confidence == 'high':
-            return 100
-        return 0
-    
-    def fire_from_feature(self, feature):
-        acq_datetime = ''.join([str(feature['ACQ_DATE']), str(feature['ACQ_TIME'])])
-        try:
-            date = datetime.strptime(acq_datetime, '%Y-%m-%d%H%M')
-            cdate = date.strftime('%Y-%m-%d')
-            ctime = date.strftime('%H:%M:%S')
-        except ValueError:
-            print('Bad date 144: ' + acq_datetime)
-            return None, False
-        
-        try:
-            data = {
-                'date': date,
-                'cdate': cdate, # datetime.strptime(acq_datetime, '%Y-%m-%d'),
-                'ctime': ctime, # datetime.strptime(acq_datetime, '%H%M'),
-                'satellite': Satellite.objects.get(short_satellite_name=str(feature['SATELLITE'])),
-                'confidence': self.get_confidence(str(feature['CONFIDENCE'])),
-                'frp': Decimal(str(feature['FRP'])),
-                'brightness_ti4': Decimal(str(feature['BRIGHT_TI4'])),
-                'brightness_ti5': Decimal(str(feature['BRIGHT_TI5'])),
-                'scan': Decimal(str(feature['SCAN'])),
-                'track': Decimal(str(feature['TRACK'])),
-                'version': str(feature['VERSION']),
-                'night': bool(True if feature['DAYNIGHT']=='N' else False),
-                'geometry': feature.geom.geos
-            }
-        except TypeError as e:
-            self.logger.warning('Data error 164: %s' % str(e))
-            return None, False
-        except ValueError:
-            print('Bad data feature 167: ' + feature)
-            return None, False
-        
-        try:
-            isfire = FireViirs.objects.get(geometry=data['geometry'], date=data['date'])
-            
-            if isfire.confidence < data['confidence']:
-                fire = FireViirs.objects.filter(pk = isfire.id)
-                self.logger.info('Viirs Confidence: %s - %s < %s' % (fire[0].id, fire[0].confidence, data['confidence']))
-                fire.update(**data)
-                return fire, True
+    model = FireViirs
 
-            return isfire, False
-            
-        except FireViirs.DoesNotExist:
-           return FireViirs.objects.get_or_create(**data), True
+    CONFIDENCE_MAP = {
+        'l': 0,
+        'low': 0,
+        'n': 50,
+        'nominal': 50,
+        'h': 100,
+        'high': 100,
+    }
+
+    def get_confidence(self, confidence):
+        key = str(confidence).strip().lower()
+        return self.CONFIDENCE_MAP.get(key, 0)
+
+    def parse_feature(self, feature, geom):
+        acq_time = str(feature['ACQ_TIME']).zfill(4)
+        acq_datetime = f"{feature['ACQ_DATE']}{acq_time}"
+        date = datetime.strptime(acq_datetime, '%Y-%m-%d%H%M')
+
+        return {
+            'date': date,
+            'cdate': date.strftime('%Y-%m-%d'),
+            'ctime': date.strftime('%H:%M:%S'),
+            'satellite': self.get_satellite(feature['SATELLITE']),
+            'confidence': self.get_confidence(feature['CONFIDENCE']),
+            'frp': Decimal(str(feature['FRP'])),
+            'brightness_ti4': Decimal(str(feature['BRIGHT_TI4'])),
+            'brightness_ti5': Decimal(str(feature['BRIGHT_TI5'])),
+            'scan': Decimal(str(feature['SCAN'])),
+            'track': Decimal(str(feature['TRACK'])),
+            'version': str(feature['VERSION']),
+            'night': feature['DAYNIGHT'] == 'N',
+            'geometry': geom,
+        }
