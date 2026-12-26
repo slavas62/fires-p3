@@ -29,7 +29,7 @@ class FireModis(models.Model):
     track = models.DecimalField('размер пиксела в направлении траектории', max_digits=4, decimal_places=2)
     version = models.CharField('версия', max_length=12)
     night = models.BooleanField('Признак ночного снимка', default=False)
-    geometry = models.PointField(srid=4326)
+    geometry = models.PointField('Геоточка', srid=4326)
 
     class Meta:
         unique_together = ('geometry', 'date')

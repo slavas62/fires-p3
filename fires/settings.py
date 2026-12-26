@@ -18,6 +18,7 @@ import os, sys
 
 import dj_database_url
 
+from celery.schedules import crontab
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -116,6 +117,13 @@ AUTH_PASSWORD_VALIDATORS = [
     },
 ]
 
+#CELERY_BEAT_SCHEDULE = {
+#    'cleanup-old-fires-daily': {
+#        'task': 'fires_app.tasks.cleanup_old_fires_task',
+#        'schedule': crontab(hour=3, minute=30),
+#        'kwargs': {'days': 100},
+#    },
+#}
 
 # Internationalization
 # https://docs.djangoproject.com/en/5.2/topics/i18n/

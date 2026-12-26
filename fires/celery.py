@@ -19,6 +19,12 @@ app.conf.beat_schedule = {
         'task': 'fires_app.tasks.viirs_update_task',
         'schedule': crontab(minute=0, hour='1-23/2'),
     },
+    # Ежедневно в 03:30 по Москве: удаление записей старше 100 дней
+    'cleanup-old-fires-daily': {
+        'task': 'fires_app.tasks.cleanup_old_fires_task',
+        'schedule': crontab(hour=3, minute=30),
+        'kwargs': {'days': 100},
+    },
 }
 
 app.conf.timezone = 'Europe/Moscow'
